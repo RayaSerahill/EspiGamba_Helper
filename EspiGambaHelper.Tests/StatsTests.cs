@@ -357,6 +357,18 @@ public sealed class StatsStoreTests
     }
 
     [Fact]
+    public void ClearDeletesEverythingAndReportsTheCount()
+    {
+        using var store = StatsStore.InMemory();
+        store.Add(Game(GameSource.Blackjack, "1", Noon, 1, 0));
+        store.Add(Game(GameSource.Wheel, "2", Noon, 1, 0));
+        Assert.Equal(2, store.Clear());
+        Assert.Equal(0, store.Count());
+        Assert.Equal(0, store.Clear());
+        Assert.Equal(AddOutcome.Added, store.Add(Game(GameSource.Blackjack, "1", Noon, 1, 0)));
+    }
+
+    [Fact]
     public void DisposedStoreRejectsWrites()
     {
         var store = StatsStore.InMemory();

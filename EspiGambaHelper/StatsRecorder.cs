@@ -27,6 +27,7 @@ internal sealed class StatsRecorder : IDisposable
     internal bool LiveEnabled { get; private set; }
     internal string? LastLiveStatus { get; private set; }
     internal string? LastImportStatus { get; private set; }
+    internal string? LastDeleteStatus { get; private set; }
     internal bool Importing => Volatile.Read(ref importing) == 1;
     /// <summary>Changes whenever rows were added, so the UI knows to re-query.</summary>
     internal long Version => Interlocked.Read(ref version);
@@ -147,7 +148,6 @@ internal sealed class StatsRecorder : IDisposable
                 LastLiveStatus = outcome == AddOutcome.Duplicate
                     ? $"Skipped an already recorded {what} for {record.Player}."
                     : $"Recorded a {what} for {record.Player}: {GilLabel.Format(record.Profit)} gil profit{note}.";
-                Plugin.Log.Information(LastLiveStatus);
             }
             Interlocked.Increment(ref version);
         }
@@ -239,6 +239,25 @@ internal sealed class StatsRecorder : IDisposable
         Task<string> result = null!;
         await Plugin.Framework.RunOnFrameworkThread(() => { result = gate(); }).ConfigureAwait(false);
         return await result.ConfigureAwait(false);
+    }
+
+    internal long TotalGames => store.Count();
+
+    /// <summary>Empties the database. Imports can bring archived games back; live-only games are gone for good.</summary>
+    internal void DeleteAll()
+    {
+        try
+        {
+            var deleted = store.Clear();
+            LastDeleteStatus = $"Deleted {deleted} recorded games.";
+            Plugin.Log.Information(LastDeleteStatus);
+        }
+        catch (Exception ex)
+        {
+            LastDeleteStatus = "Could not delete the recorded games. See /xllog.";
+            Plugin.Log.Error(ex, "Could not clear the stats database");
+        }
+        Interlocked.Increment(ref version);
     }
 
     /// <summary>Games of the logged-in character; blackjack rounds always count, scratch and wheel only when hosted by them.</summary>

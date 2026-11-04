@@ -9,6 +9,7 @@ public sealed class ScratchIpc
     [EzIPC] private Func<string> GetPresetNamesIPC = null!;
     [EzIPC] private Func<string> GetThemesIPC = null!;
     [EzIPC] private Func<Task<string>> GetArchiveIPC = null!;
+    [EzIPC] private Func<Task<string>> GetPlayersIPC = null!;
 
     /// <summary>JSON stats of a player who finished a game: {player_id, player_name, wins, total_cards, prizes_won}.</summary>
     public event Action<string>? GameEnded;
@@ -28,6 +29,9 @@ public sealed class ScratchIpc
 
     /// <summary>The account's archived games as a JSON array; "[]" when SimpleScratch is not logged in.</summary>
     public Task<string> GetArchiveAsync() => GetArchiveIPC();
+
+    /// <summary>The theme's current players as a JSON array; each entry carries dealer_name and is_mine.</summary>
+    public Task<string> GetPlayersAsync() => GetPlayersIPC();
 
     [EzIPCEvent("GameEndedIPC")]
     private void OnGameEnded(string json) => GameEnded?.Invoke(json);

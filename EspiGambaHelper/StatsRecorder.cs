@@ -26,6 +26,7 @@ internal sealed class StatsRecorder : IDisposable
     internal string? Character { get; private set; }
     internal bool LiveEnabled { get; private set; }
     internal string? LastLiveStatus { get; private set; }
+    /// <summary>Only set when an import failed outright; a finished import clears it.</summary>
     internal string? LastImportStatus { get; private set; }
     internal string? LastDeleteStatus { get; private set; }
     internal bool Importing => Volatile.Read(ref importing) == 1;
@@ -162,7 +163,6 @@ internal sealed class StatsRecorder : IDisposable
     internal void StartImport()
     {
         if (disposed || Interlocked.CompareExchange(ref importing, 1, 0) != 0) return;
-        LastImportStatus = "Importing...";
         _ = Task.Run(ImportAsync);
     }
 
@@ -176,9 +176,9 @@ internal sealed class StatsRecorder : IDisposable
                 await ImportSourceAsync("Scratch", ImportScratchAsync),
                 await ImportSourceAsync("Wheel", wheel == null ? null : ImportWheelAsync),
             };
-            // The tab only says it is done; the per-plugin counts go to /xllog.
+            // A finished import says nothing in the tab; the per-plugin counts go to /xllog and only failures show.
             Plugin.Log.Information("Stats import finished: " + string.Join(" | ", parts));
-            LastImportStatus = "Import finished.";
+            LastImportStatus = null;
         }
         catch (Exception ex)
         {

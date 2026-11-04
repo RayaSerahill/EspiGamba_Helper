@@ -66,9 +66,10 @@ public sealed class PayloadTests
     {
         var at = new DateTimeOffset(2026, 11, 4, 20, 0, 0, TimeSpan.Zero);
         var json = """{"player_id":4711,"player_name":"Alice Example","wins":2,"total_cards":5,"prizes_won":["1M gil","Rare Mount"]}""";
-        var game = Assert.IsType<GameRecord>(ScratchGames.ParseLive(json, at, "Raya Serahill"));
+        var game = Assert.IsType<GameRecord>(ScratchGames.ParseLive(json, at));
         Assert.Equal("live:4711", game.Key);
-        Assert.Equal("Raya Serahill", game.Host);
+        Assert.Equal("", game.Host);
+        Assert.Equal("4711", ScratchGames.PlayerId(json));
         Assert.Equal(at, game.PlayedAt);
         Assert.Equal(0, game.Collected);
         Assert.Equal(1_000_000, game.PaidOut);
@@ -92,6 +93,40 @@ public sealed class PayloadTests
     }
 
     [Fact]
+    public void ScratchPlayerListTellsWhoHostsAPlayer()
+    {
+        var players = """{"players":[{"player_id":1,"player_name":"A","dealer_name":"Other Dealer@Odin","is_mine":false},{"player_id":2,"player_name":"B","dealer_name":"Shared Account","is_mine":true},{"player_id":3,"player_name":"C"}]}""";
+        Assert.Equal("Other Dealer@Odin", ScratchGames.HostOfPlayer(players, "1", "Raya Serahill"));
+        Assert.Equal("Raya Serahill", ScratchGames.HostOfPlayer(players, "2", "Raya Serahill"));
+        Assert.Equal("Shared Account", ScratchGames.HostOfPlayer(players, "2", null));
+        Assert.Equal("", ScratchGames.HostOfPlayer(players, "3", "Raya Serahill"));
+        Assert.Null(ScratchGames.HostOfPlayer(players, "4", "Raya Serahill"));
+        Assert.Null(ScratchGames.HostOfPlayer("[]", "1", "Raya Serahill"));
+        Assert.Null(ScratchGames.HostOfPlayer("", "1", "Raya Serahill"));
+    }
+
+    [Fact]
+    public void ArchiveStandsInForAnEndedLiveScratchGame()
+    {
+        var at = new DateTimeOffset(2026, 11, 4, 18, 30, 0, TimeSpan.Zero);
+        var live = ScratchGames.ParseLive("""{"player_id":4711,"player_name":"Alice Example","wins":2,"total_cards":5,"prizes_won":["1M gil","Rare Mount"]}""", at)!;
+        var archive = """
+            [
+            {"archive_id":1,"player_name":"Alice Example","archived_at":"2026-11-04T18:00:00","dealer":"Early Bird","stats":{"total_cards":5,"wins":2,"prizes_won":["1M gil","Rare Mount"],"price_per_card":100,"purchased_cards":5}},
+            {"archive_id":2,"player_name":"Alice Example","archived_at":"2026-11-04T18:29:30","dealer":"Other Dealer","stats":{"total_cards":5,"wins":2,"prizes_won":["1M gil","Rare Mount"],"price_per_card":100000,"purchased_cards":5}},
+            {"archive_id":3,"player_name":"Alice Example","archived_at":"2026-11-04T18:30:05","dealer":"Shared","is_mine":true,"stats":{"total_cards":5,"wins":1,"prizes_won":["1M gil"]}}
+            ]
+            """;
+        var found = Assert.IsType<GameRecord>(ScratchGames.FindArchived(archive, live, at, TimeSpan.FromMinutes(10), "Raya Serahill"));
+        Assert.Equal("archive:2", found.Key);
+        Assert.Equal("Other Dealer", found.Host);
+        Assert.Equal(500000, found.Collected);
+        Assert.False(found.Live);
+        Assert.Null(ScratchGames.FindArchived(archive, live, at, TimeSpan.FromSeconds(10), "Raya Serahill"));
+        Assert.Null(ScratchGames.FindArchived("[]", live, at, TimeSpan.FromMinutes(10), "Raya Serahill"));
+    }
+
+    [Fact]
     public void ScratchArchiveHostIsTheDealerUnlessFlaggedMine()
     {
         var json = """[{"archive_id":1,"player_name":"A","archived_at":"2026-11-04T18:30:00","dealer":"Other Dealer@Odin","is_mine":false},{"archive_id":2,"player_name":"B","archived_at":"2026-11-04T18:31:00","dealer":"Shared Account","is_mine":true}]""";
@@ -111,10 +146,8 @@ public sealed class PayloadTests
         Assert.Equal(300000, game.Collected);
         Assert.Equal(1_000_000, game.PaidOut);
         Assert.Equal(WheelGames.MatchKey("Player Title", "Asuna Pahlo", 5, 100000, 2), game.MatchKey);
+        // The payload names the hosting dealer; nothing about the logged-in character is assumed.
         Assert.Equal("Asuna Pahlo", game.Host);
-        // Live games belong to whoever is logged in; the payload's host only fills in when nobody is.
-        Assert.Equal("Raya Serahill", WheelGames.ParseLive(json, at, "Raya Serahill")!.Host);
-        Assert.Equal("Asuna Pahlo", WheelGames.ParseLive(json, at, " ")!.Host);
     }
 
     [Fact]

@@ -65,6 +65,31 @@ internal sealed class StatsTab(Plugin plugin)
         }
         DrawSummary(summary);
         DrawRecent();
+        DrawDeleteAll(stats);
+    }
+
+    private static void DrawDeleteAll(StatsRecorder stats)
+    {
+        ImGui.Separator();
+        ImGui.BeginDisabled(stats.Importing);
+        if (ImGui.Button("Delete all recorded games")) ImGui.OpenPopup("DeleteAllStats");
+        ImGui.EndDisabled();
+        if (stats.LastDeleteStatus is { } status)
+        {
+            ImGui.SameLine();
+            ImGui.TextWrapped(status);
+        }
+        if (!ImGui.BeginPopup("DeleteAllStats")) return;
+        ImGui.TextUnformatted($"Delete every recorded game ({stats.TotalGames}) from the stats database?");
+        ImGui.TextDisabled("Imports can bring archived games back. Games only seen live are gone for good.");
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.6f, 0.15f, 0.15f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.8f, 0.2f, 0.2f, 1f));
+        var confirmed = ImGui.Button("Delete everything");
+        ImGui.PopStyleColor(2);
+        ImGui.SameLine();
+        if (ImGui.Button("Cancel") || confirmed) ImGui.CloseCurrentPopup();
+        if (confirmed) stats.DeleteAll();
+        ImGui.EndPopup();
     }
 
     private void DrawRecording(StatsRecorder stats)

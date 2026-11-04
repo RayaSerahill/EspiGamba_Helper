@@ -25,6 +25,7 @@ internal sealed class StatsRecorder : IDisposable
     /// <summary>The logged-in character, kept current by the plugin on the game thread; null while logged out.</summary>
     internal string? Character { get; private set; }
     internal bool LiveEnabled { get; private set; }
+    /// <summary>Only set when a live game could not be recorded; the next good one clears it.</summary>
     internal string? LastLiveStatus { get; private set; }
     /// <summary>Only set when an import failed outright; a finished import clears it.</summary>
     internal string? LastImportStatus { get; private set; }
@@ -60,11 +61,7 @@ internal sealed class StatsRecorder : IDisposable
     internal void SetCharacter(string? character) =>
         Character = string.IsNullOrWhiteSpace(character) ? null : character;
 
-    internal void SetLiveEnabled(bool enabled)
-    {
-        LiveEnabled = enabled;
-        LastLiveStatus = enabled ? "Live recording on." : "Live recording off.";
-    }
+    internal void SetLiveEnabled(bool enabled) => LiveEnabled = enabled;
 
     private void OnBlackjackRound(string json) =>
         Record("blackjack round", json, () => BlackjackRounds.Parse(json, live: true, Character ?? ""));
@@ -121,13 +118,7 @@ internal sealed class StatsRecorder : IDisposable
     private void OnWheelGame(string json) =>
         Record("wheel game", json, () => WheelGames.ParseLive(json, DateTimeOffset.UtcNow) is { } game ? [game] : []);
 
-    private bool Accepting(string what)
-    {
-        if (disposed) return false;
-        if (LiveEnabled) return true;
-        LastLiveStatus = $"Ignored a {what}: live recording is off.";
-        return false;
-    }
+    private bool Accepting(string what) => !disposed && LiveEnabled;
 
     private void Record(string what, string json, Func<List<GameRecord>> parse)
     {
@@ -141,15 +132,8 @@ internal sealed class StatsRecorder : IDisposable
                 Plugin.Log.Warning($"Unusable {what} payload: {json}");
                 return;
             }
-            foreach (var record in records)
-            {
-                var outcome = store.Add(record);
-                var shown = record.Source == GameSource.Blackjack || GameHosts.Matches(record.Host, Character);
-                var note = shown ? "" : record.Host.Length == 0 ? " (host unknown, hidden until an import finds it)" : $" (hosted by {record.Host}, hidden)";
-                LastLiveStatus = outcome == AddOutcome.Duplicate
-                    ? $"Skipped an already recorded {what} for {record.Player}."
-                    : $"Recorded a {what} for {record.Player}: {GilLabel.Format(record.Profit)} gil profit{note}.";
-            }
+            foreach (var record in records) store.Add(record);
+            LastLiveStatus = null;
             Interlocked.Increment(ref version);
         }
         catch (ObjectDisposedException) { }

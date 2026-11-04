@@ -157,12 +157,49 @@ public static class BlackjackRounds
 /// finishes a game; only the archive (GetArchiveIPC) knows price_per_card and purchased_cards, and it uses its own
 /// archive_id. Live rows therefore record prizes only and get their card sales filled in when the archive is imported.
 /// The archive is shared between every dealer using a theme: is_mine and dealer ("Name@World") tell whose game it is.
-/// Live events name no dealer and are taken to be the logged-in character's own games.
+/// Live events name no dealer, so the host comes from the player list (GetPlayersIPC, whose entries carry dealer_name
+/// and is_mine) or, once the game is ended, from the archive.
 /// </summary>
 public static class ScratchGames
 {
-    /// <param name="host">The logged-in character, who is assumed to have hosted every game announced live.</param>
-    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt, string host = "")
+    /// <summary>The player_id of a GameEndedIPC payload, or "" when it has none.</summary>
+    public static string PlayerId(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return "";
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.ValueKind == JsonValueKind.Object ? document.RootElement.GetString("player_id") : "";
+    }
+
+    /// <summary>
+    /// Host of <paramref name="playerId"/> in a GetPlayersIPC list: the character itself when the entry is flagged
+    /// is_mine, otherwise its dealer_name. Null when the player is not listed.
+    /// </summary>
+    public static string? HostOfPlayer(string playersJson, string playerId, string? self)
+    {
+        if (string.IsNullOrWhiteSpace(playersJson) || playerId.Length == 0) return null;
+        using var document = JsonDocument.Parse(playersJson);
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Object && root.TryGet("players", out var wrapped)) root = wrapped;
+        if (root.ValueKind != JsonValueKind.Array) return null;
+        foreach (var player in root.EnumerateArray())
+        {
+            if (player.ValueKind != JsonValueKind.Object || player.GetString("player_id") != playerId) continue;
+            return Host(player, player.GetString("dealer_name", player.GetString("dealer")), self);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The archive row of a game announced live, for games the server has already ended: same content fingerprint and
+    /// archived within <paramref name="window"/> of <paramref name="receivedAt"/>, nearest first.
+    /// </summary>
+    public static GameRecord? FindArchived(string archiveJson, GameRecord live, DateTimeOffset receivedAt, TimeSpan window, string? self) =>
+        ParseArchive(archiveJson, self)
+            .Where(entry => entry.MatchKey == live.MatchKey && (entry.PlayedAt - receivedAt).Duration() <= window)
+            .MinBy(entry => (entry.PlayedAt - receivedAt).Duration());
+
+    /// <summary>A live game with no host yet; see <see cref="HostOfPlayer"/> and <see cref="FindArchived"/>.</summary>
+    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         using var document = JsonDocument.Parse(json);
@@ -175,7 +212,7 @@ public static class ScratchGames
         var totalCards = game.GetInt64("total_cards") ?? 0;
         var wins = game.GetInt64("wins") ?? 0;
         return new GameRecord(GameSource.Scratch, "live:" + id, receivedAt, player, 0, GilLabel.Sum(prizes),
-            game.GetRawText(), true, MatchKey(player, totalCards, wins, prizes.Count), host);
+            game.GetRawText(), true, MatchKey(player, totalCards, wins, prizes.Count));
     }
 
     /// <param name="self">The local character; archive rows flagged is_mine belong to it even when their dealer text differs.</param>
@@ -224,12 +261,11 @@ public static class ScratchGames
 /// spins_paid, spins_used, spin_cost, prizes_won} after the last spin; the archive rows use {id, host_name,
 /// player_nickname, theme, spins, spins_paid, spin_cost, preset, created_at, prizes}. Gil collected is spin_cost times
 /// the spins paid for (all spins when spins_paid is 0), matching SimpleWheel's own archive totals. host_name is the
-/// hosting dealer's character name; the archive lists every dealer who shares the theme.
+/// hosting dealer's character name in live events and archive rows alike; both list every dealer who shares the theme.
 /// </summary>
 public static class WheelGames
 {
-    /// <param name="self">The logged-in character, taken as the host of every game announced live; null keeps the payload's host_name.</param>
-    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt, string? self = null)
+    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         using var document = JsonDocument.Parse(json);
@@ -244,7 +280,7 @@ public static class WheelGames
         var prizes = game.GetLabels("prizes_won");
         return new GameRecord(GameSource.Wheel, "live:" + id, receivedAt, player,
             Collected(spinCost, game.GetInt64("spins_paid") ?? 0, maxSpins), GilLabel.Sum(prizes),
-            game.GetRawText(), true, MatchKey(player, host, maxSpins, spinCost, prizes.Count), string.IsNullOrWhiteSpace(self) ? host : self);
+            game.GetRawText(), true, MatchKey(player, host, maxSpins, spinCost, prizes.Count), host);
     }
 
     public static List<GameRecord> ParseArchive(string json)

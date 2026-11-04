@@ -10,6 +10,8 @@ namespace EspiGambaHelper;
 internal sealed class StatsRecorder : IDisposable
 {
     private const int RecentLimit = 200;
+    /// <summary>How far a server-side archived_at may sit from the moment a live scratch event arrived and still be that game.</summary>
+    private static readonly TimeSpan ScratchArchiveWindow = TimeSpan.FromMinutes(10);
 
     private readonly StatsStore store;
     private readonly ScratchIpc scratch;
@@ -65,21 +67,69 @@ internal sealed class StatsRecorder : IDisposable
     private void OnBlackjackRound(string json) =>
         Record("blackjack round", json, () => BlackjackRounds.Parse(json, live: true, Character ?? ""));
 
-    // Games announced live are the logged-in character's own; only imported archive rows carry another dealer's name.
-    private void OnScratchGame(string json) =>
-        Record("scratch game", json, () => ScratchGames.ParseLive(json, DateTimeOffset.UtcNow, Character ?? "") is { } game ? [game] : []);
+    // Themes are shared between dealers, so a live wheel or scratch game is not necessarily this character's.
+    // Wheel events name their host; scratch events do not, so SimpleScratch is asked who the player belongs to.
+    private void OnScratchGame(string json)
+    {
+        if (!Accepting("scratch game")) return;
+        var receivedAt = DateTimeOffset.UtcNow;
+        _ = Task.Run(() => RecordScratchGameAsync(json, receivedAt));
+    }
+
+    private async Task RecordScratchGameAsync(string json, DateTimeOffset receivedAt)
+    {
+        GameRecord? game;
+        try
+        {
+            game = ScratchGames.ParseLive(json, receivedAt);
+            if (game != null) game = await ResolveScratchHostAsync(game, ScratchGames.PlayerId(json), receivedAt).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            LastLiveStatus = "Could not record a scratch game. See /xllog.";
+            Plugin.Log.Error(ex, $"Could not record a scratch game: {json}");
+            return;
+        }
+        Record("scratch game", json, () => game == null ? [] : [game]);
+    }
+
+    /// <summary>
+    /// The player list says whose player it is. A game the server has already ended is only in the archive, which
+    /// also knows the card prices, so that row replaces the live one. Otherwise the game is kept without a host and
+    /// stays hidden until an import links it to its archive row.
+    /// </summary>
+    private async Task<GameRecord> ResolveScratchHostAsync(GameRecord game, string playerId, DateTimeOffset receivedAt)
+    {
+        var self = Character;
+        try
+        {
+            var players = await InvokeAsync(scratch.GetPlayersAsync).ConfigureAwait(false);
+            if (ScratchGames.HostOfPlayer(players, playerId, self) is { } host) return game with { Host = host };
+            var archive = await InvokeAsync(scratch.GetArchiveAsync).ConfigureAwait(false);
+            if (ScratchGames.FindArchived(archive, game, receivedAt, ScratchArchiveWindow, self) is { } archived) return archived;
+            Plugin.Log.Warning($"Scratch player {playerId} is in neither SimpleScratch's player list nor its archive; recording the game without a host.");
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.Warning(ex, "Could not look up who hosted a scratch game; recording it without a host.");
+        }
+        return game;
+    }
 
     private void OnWheelGame(string json) =>
-        Record("wheel game", json, () => WheelGames.ParseLive(json, DateTimeOffset.UtcNow, Character) is { } game ? [game] : []);
+        Record("wheel game", json, () => WheelGames.ParseLive(json, DateTimeOffset.UtcNow) is { } game ? [game] : []);
+
+    private bool Accepting(string what)
+    {
+        if (disposed) return false;
+        if (LiveEnabled) return true;
+        LastLiveStatus = $"Ignored a {what}: live recording is off.";
+        return false;
+    }
 
     private void Record(string what, string json, Func<List<GameRecord>> parse)
     {
-        if (disposed) return;
-        if (!LiveEnabled)
-        {
-            LastLiveStatus = $"Ignored a {what}: live recording is off.";
-            return;
-        }
+        if (!Accepting(what)) return;
         try
         {
             var records = parse();
@@ -92,9 +142,11 @@ internal sealed class StatsRecorder : IDisposable
             foreach (var record in records)
             {
                 var outcome = store.Add(record);
+                var shown = record.Source == GameSource.Blackjack || GameHosts.Matches(record.Host, Character);
+                var note = shown ? "" : record.Host.Length == 0 ? " (host unknown, hidden until an import finds it)" : $" (hosted by {record.Host}, hidden)";
                 LastLiveStatus = outcome == AddOutcome.Duplicate
                     ? $"Skipped an already recorded {what} for {record.Player}."
-                    : $"Recorded a {what} for {record.Player}: {GilLabel.Format(record.Profit)} gil profit.";
+                    : $"Recorded a {what} for {record.Player}: {GilLabel.Format(record.Profit)} gil profit{note}.";
                 Plugin.Log.Information(LastLiveStatus);
             }
             Interlocked.Increment(ref version);
@@ -174,18 +226,19 @@ internal sealed class StatsRecorder : IDisposable
 
     private async Task<ImportResult> ImportScratchAsync()
     {
-        // Invoke the gate on the game thread like any other IPC call; the web request behind it completes off-thread.
-        Task<string> archive = null!;
-        string? self = null;
-        await Plugin.Framework.RunOnFrameworkThread(() => { self = Character; archive = scratch.GetArchiveAsync(); }).ConfigureAwait(false);
-        return store.AddRange(ScratchGames.ParseArchive(await archive.ConfigureAwait(false), self));
+        var self = Character;
+        return store.AddRange(ScratchGames.ParseArchive(await InvokeAsync(scratch.GetArchiveAsync).ConfigureAwait(false), self));
     }
 
-    private async Task<ImportResult> ImportWheelAsync()
+    private async Task<ImportResult> ImportWheelAsync() =>
+        store.AddRange(WheelGames.ParseArchive(await InvokeAsync(wheel!.GetArchiveAsync).ConfigureAwait(false)));
+
+    /// <summary>Invokes an IPC gate on the game thread like any other IPC call and awaits its web request off-thread.</summary>
+    private static async Task<string> InvokeAsync(Func<Task<string>> gate)
     {
-        Task<string> archive = null!;
-        await Plugin.Framework.RunOnFrameworkThread(() => { archive = wheel!.GetArchiveAsync(); }).ConfigureAwait(false);
-        return store.AddRange(WheelGames.ParseArchive(await archive.ConfigureAwait(false)));
+        Task<string> result = null!;
+        await Plugin.Framework.RunOnFrameworkThread(() => { result = gate(); }).ConfigureAwait(false);
+        return await result.ConfigureAwait(false);
     }
 
     /// <summary>Games of the logged-in character; blackjack rounds always count, scratch and wheel only when hosted by them.</summary>

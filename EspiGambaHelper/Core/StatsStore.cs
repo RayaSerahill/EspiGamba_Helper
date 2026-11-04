@@ -245,6 +245,17 @@ public sealed class StatsStore : IDisposable
         }
     }
 
+    /// <summary>Deletes every recorded game and returns how many there were.</summary>
+    public int Clear()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            using var command = Command("DELETE FROM games");
+            return command.ExecuteNonQuery();
+        }
+    }
+
     public long Count()
     {
         lock (gate)

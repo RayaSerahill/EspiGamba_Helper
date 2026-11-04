@@ -55,9 +55,7 @@ internal sealed class StatsTab(Plugin plugin)
             ImGui.PopStyleColor();
         }
         if (summary == null) return;
-        if (stats.Character is { } character)
-            ImGui.TextDisabled($"Scratch and wheel games hosted by {character}, plus every blackjack round.");
-        else
+        if (stats.Character == null)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, Warning);
             ImGui.TextWrapped("Log in to a character to see the scratch and wheel games it hosted. Blackjack rounds are shown for everyone.");
@@ -101,7 +99,6 @@ internal sealed class StatsTab(Plugin plugin)
         ImGui.BeginDisabled(stats.Importing);
         if (ImGui.Button(stats.Importing ? "Importing..." : "Import from plugins")) stats.StartImport();
         ImGui.EndDisabled();
-        ImGui.TextWrapped("Import adds the games archived in SimpleBlackjack, SimpleScratch and SimpleWheel. Games already recorded are skipped.");
         if (stats.LastImportStatus is { } importStatus) ImGui.TextWrapped(importStatus);
     }
 
@@ -130,11 +127,6 @@ internal sealed class StatsTab(Plugin plugin)
         ImGui.TextUnformatted("to");
         ImGui.SameLine();
         if (toPicker.Draw(ref toLocal)) range.SetTo(new DateTimeOffset(DateTime.SpecifyKind(toLocal, DateTimeKind.Local)), now);
-        if (range.Preset != RangePreset.Custom)
-        {
-            ImGui.SameLine();
-            ImGui.TextDisabled("(follows the clock, edit either to fix the range)");
-        }
     }
 
     private void Refresh(StatsRecorder stats, DateTimeOffset now)

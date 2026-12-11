@@ -5,7 +5,7 @@ using EspiGambaHelper.Core;
 
 namespace EspiGambaHelper;
 
-/// <summary>Combined profit of blackjack, scratch and wheel games over a chosen timeframe, from the local stats database.</summary>
+/// <summary>Combined profit of blackjack, scratch, wheel and marbles games over a chosen timeframe, from the local stats database.</summary>
 internal sealed class StatsTab(Plugin plugin)
 {
     private static readonly Vector4 Positive = new(0.45f, 0.9f, 0.5f, 1f);
@@ -58,7 +58,7 @@ internal sealed class StatsTab(Plugin plugin)
         if (stats.Character == null)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, Warning);
-            ImGui.TextWrapped("Log in to a character to see the scratch and wheel games it hosted. Blackjack rounds are shown for everyone.");
+            ImGui.TextWrapped("Log in to a character to see the scratch, wheel and marbles games it hosted. Blackjack rounds are shown for everyone.");
             ImGui.PopStyleColor();
         }
         DrawSummary(summary);
@@ -93,7 +93,7 @@ internal sealed class StatsTab(Plugin plugin)
     private void DrawRecording(StatsRecorder stats)
     {
         var live = stats.LiveEnabled;
-        if (ImGui.Checkbox("Record games live from SimpleBlackjack, SimpleScratch and SimpleWheel", ref live))
+        if (ImGui.Checkbox("Record games live from SimpleBlackjack, SimpleScratch, SimpleWheel and SimpleMarbles", ref live))
             plugin.SetLiveStats(live);
         if (stats.LastLiveStatus is { } liveStatus) ImGui.TextWrapped(liveStatus);
         ImGui.BeginDisabled(stats.Importing);
@@ -219,9 +219,7 @@ internal sealed class StatsTab(Plugin plugin)
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(game.Source.DisplayName() + (game.Live ? " (live)" : ""));
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(game.Live && game.Source == GameSource.Scratch
-                    ? $"Hosted by {(game.Host.Length == 0 ? "?" : game.Host)}. Card sales are unknown until the SimpleScratch archive is imported."
-                    : $"Hosted by {(game.Host.Length == 0 ? "?" : game.Host)}.");
+                ImGui.SetTooltip($"Hosted by {(game.Host.Length == 0 ? "?" : game.Host)}.{LiveNote(game)}");
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(game.Player);
             ImGui.TableNextColumn();
@@ -233,6 +231,13 @@ internal sealed class StatsTab(Plugin plugin)
         }
         ImGui.EndTable();
     }
+
+    private static string LiveNote(GameRecord game) => game.Live ? game.Source switch
+    {
+        GameSource.Scratch => " Card sales are unknown until the SimpleScratch archive is imported.",
+        GameSource.Marbles => " The totals can still change until the game has ended and is imported.",
+        _ => "",
+    } : "";
 
     private static void RightAligned(string text, Vector4? color = null)
     {

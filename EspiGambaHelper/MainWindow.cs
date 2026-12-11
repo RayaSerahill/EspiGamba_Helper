@@ -27,6 +27,12 @@ internal sealed class MainWindow : Window
     public override void Draw()
     {
         if (!ImGui.BeginTabBar("EspiGambaTabs")) return;
+        // The first tab is the one a freshly opened window shows.
+        if (ImGui.BeginTabItem("Marbles"))
+        {
+            DrawMarbles();
+            ImGui.EndTabItem();
+        }
         if (ImGui.BeginTabItem("Scratch"))
         {
             DrawScratch();
@@ -43,6 +49,48 @@ internal sealed class MainWindow : Window
             ImGui.EndTabItem();
         }
         ImGui.EndTabBar();
+    }
+
+    private void DrawMarbles()
+    {
+        var batch = plugin.MarblesBatch;
+        // Everything is locked while a press is still being sent, so the counts cannot change under it.
+        ImGui.BeginDisabled(batch.Active);
+        if (ImGui.Button("Add current party members to marbles")) plugin.AddPartyToMarbles();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Everyone in your party or alliance, into the race that is open in SimpleMarbles.");
+        ImGui.Separator();
+        var perPlayer = plugin.Configuration.MarblesPerPlayer;
+        ImGui.SetNextItemWidth(130);
+        if (ImGui.InputInt("Marbles per player", ref perPlayer, 1, 1))
+        {
+            plugin.Configuration.MarblesPerPlayer = MarblesBatch.Clamp(perPlayer);
+            plugin.Save();
+        }
+        var perVip = plugin.Configuration.MarblesPerVip;
+        ImGui.SetNextItemWidth(130);
+        if (ImGui.InputInt("Marbles per VIP", ref perVip, 1, 1))
+        {
+            plugin.Configuration.MarblesPerVip = MarblesBatch.Clamp(perVip);
+            plugin.Save();
+        }
+        var includeSelf = plugin.Configuration.MarblesIncludeSelf;
+        if (ImGui.Checkbox("Add myself too", ref includeSelf))
+        {
+            plugin.Configuration.MarblesIncludeSelf = includeSelf;
+            plugin.Save();
+        }
+        ImGui.EndDisabled();
+
+        if (batch.LastStatus == null && plugin.MarblesError == null) return;
+        ImGui.Separator();
+        if (batch.LastStatus is { } status) ImGui.TextWrapped(status);
+        if (plugin.MarblesError is { } error)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.65f, 0.35f, 1f));
+            ImGui.TextWrapped(error);
+            ImGui.PopStyleColor();
+        }
     }
 
     private void DrawScratch()

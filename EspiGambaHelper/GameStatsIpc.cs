@@ -67,6 +67,7 @@ internal sealed class MarblesIpc
 {
     [EzIPC] private Func<Task<string>> GetArchiveIPC = null!;
     [EzIPC] private Func<string, Task<string>> GetGameArchiveIPC = null!;
+    [EzIPC] private Func<string, int, bool> AddPlayerIPC = null!;
 
     public event Action<string>? RaceEnded;
 
@@ -80,4 +81,12 @@ internal sealed class MarblesIpc
 
     /// <summary>Players, races and totals of one game; "{}" when the server does not answer within five seconds.</summary>
     public Task<string> GetGameAsync(string gameId) => GetGameArchiveIPC(gameId);
+
+    /// <summary>
+    /// Adds a player to the open race, as SimpleMarbles' own Add Player button does. <paramref name="name"/> is "Name" or
+    /// "Name@World", <paramref name="marbles"/> 1 to 4 (a started tournament always adds 1). True when the add went to the
+    /// server, which can still refuse it. False when no game is open or entries cannot change right now, with the reason
+    /// in SimpleMarbles' log. Game thread only: it reads SimpleMarbles' state.
+    /// </summary>
+    public bool AddPlayer(string name, int marbles) => AddPlayerIPC(name, marbles);
 }

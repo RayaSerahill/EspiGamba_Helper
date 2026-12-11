@@ -7,10 +7,21 @@ public enum GameSource
     Blackjack = 0,
     Scratch = 1,
     Wheel = 2,
+    Marbles = 3,
 }
 
-/// <summary>One finished blackjack round, scratch game or wheel game, normalized to gil taken in and gil paid out.</summary>
-/// <param name="Key">Unique within the source. Live rows of web games use "live:{id}", archive rows "archive:{id}".</param>
+/// <summary>
+/// One finished blackjack round, scratch game or wheel game, or one marbles game with all of its races, normalized to
+/// gil taken in and gil paid out.
+/// </summary>
+/// <param name="Key">
+/// Unique within the source. Live rows of web games use "live:{id}", archive rows "archive:{id}"; a marbles game is
+/// "game:{id}" from its first race to its last.
+/// </param>
+/// <param name="Live">
+/// Recorded from a live event and not confirmed by an archive yet. For marbles: the game is still open, or
+/// SimpleMarbles has not said what it owes its players.
+/// </param>
 /// <param name="MatchKey">Content fingerprint that links a live row to its archive row when the two carry different ids.</param>
 /// <param name="Host">Character that hosted the game, as the source plugin reports it ("Name" or "Name@World"); empty when unknown.</param>
 public sealed record GameRecord(
@@ -32,7 +43,8 @@ public static class GameHosts
 {
     /// <summary>
     /// SimpleScratch and SimpleWheel log in with the local character name, so their host and dealer fields hold that name,
-    /// sometimes followed by "@World". Only the name decides; the world is checked when both sides have one.
+    /// sometimes followed by "@World"; SimpleMarbles names a game's creator the same way. Only the name decides; the world
+    /// is checked when both sides have one.
     /// </summary>
     public static bool Matches(string? host, string? character)
     {
@@ -52,15 +64,22 @@ public static class GameHosts
 
 public static class GameSources
 {
-    public static readonly GameSource[] All = [GameSource.Blackjack, GameSource.Scratch, GameSource.Wheel];
+    public static readonly GameSource[] All = [GameSource.Blackjack, GameSource.Scratch, GameSource.Wheel, GameSource.Marbles];
 
     public static string DisplayName(this GameSource source) => source switch
     {
         GameSource.Blackjack => "Blackjack",
         GameSource.Scratch => "Scratch",
         GameSource.Wheel => "Wheel",
+        GameSource.Marbles => "Marbles",
         _ => source.ToString(),
     };
+
+    /// <summary>
+    /// A marbles game is one row from its first race to its last and SimpleMarbles only has running totals for it, so a
+    /// newer copy replaces the stored row for as long as that row is live. Every other source records finished games.
+    /// </summary>
+    public static bool UpdatesInPlace(this GameSource source) => source == GameSource.Marbles;
 }
 
 /// <summary>

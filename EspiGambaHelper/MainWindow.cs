@@ -27,6 +27,12 @@ internal sealed class MainWindow : Window
     public override void Draw()
     {
         if (!ImGui.BeginTabBar("EspiGambaTabs")) return;
+        // The first tab is the one a freshly opened window shows.
+        if (ImGui.BeginTabItem("Marbles"))
+        {
+            DrawMarbles();
+            ImGui.EndTabItem();
+        }
         if (ImGui.BeginTabItem("Scratch"))
         {
             DrawScratch();
@@ -43,6 +49,50 @@ internal sealed class MainWindow : Window
             ImGui.EndTabItem();
         }
         ImGui.EndTabBar();
+    }
+
+    private void DrawMarbles()
+    {
+        var round = plugin.Marbles;
+        var enabled = round.Enabled;
+        if (ImGui.Checkbox("Enable", ref enabled)) plugin.SetMarblesEnabled(enabled);
+        ImGui.TextWrapped("Adds every party or alliance member to the race that is open in SimpleMarbles. Disable and enable again for the next race.");
+        ImGui.Separator();
+
+        ImGui.BeginDisabled(round.Enabled);
+        var perPlayer = plugin.Configuration.MarblesPerPlayer;
+        ImGui.SetNextItemWidth(130);
+        if (ImGui.InputInt("Marbles per player", ref perPlayer, 1, 1))
+        {
+            plugin.Configuration.MarblesPerPlayer = MarblesRound.Clamp(perPlayer);
+            plugin.Save();
+        }
+        var perVip = plugin.Configuration.MarblesPerVip;
+        ImGui.SetNextItemWidth(130);
+        if (ImGui.InputInt("Marbles per VIP", ref perVip, 1, 1))
+        {
+            plugin.Configuration.MarblesPerVip = MarblesRound.Clamp(perVip);
+            plugin.Save();
+        }
+        var includeSelf = plugin.Configuration.MarblesIncludeSelf;
+        if (ImGui.Checkbox("Add myself too", ref includeSelf))
+        {
+            plugin.Configuration.MarblesIncludeSelf = includeSelf;
+            plugin.Save();
+        }
+        ImGui.EndDisabled();
+
+        ImGui.Separator();
+        ImGui.TextUnformatted($"Sent: {round.SentCount}   Waiting: {round.WaitingCount}");
+        if (round.Enabled && round.SentCount == 0 && round.WaitingCount == 0)
+            ImGui.TextDisabled("Nobody in your party or alliance to add yet.");
+        if (round.LastStatus is { } status) ImGui.TextWrapped(status);
+        if (plugin.MarblesError is { } error)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.65f, 0.35f, 1f));
+            ImGui.TextWrapped(error);
+            ImGui.PopStyleColor();
+        }
     }
 
     private void DrawScratch()

@@ -21,5 +21,5 @@ public sealed class Configuration : IPluginConfiguration
     public int MarblesPerVip { get; set; } = 2;
     /// <summary>The dealer is in their own party list. They only get marbles when this is set.</summary>
     public bool MarblesIncludeSelf { get; set; }
-    // Enable is deliberately session-only: loading the plugin never starts giving out games or marbles.
+    // Enable is deliberately session-only: loading the plugin never starts giving out games.
 }

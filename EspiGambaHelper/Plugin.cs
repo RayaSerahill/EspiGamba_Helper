@@ -7,6 +7,7 @@ using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc.Exceptions;
 using Dalamud.Plugin.Services;
 using ECommons;
 using ECommons.Automation;
@@ -36,18 +37,29 @@ public sealed class Plugin : IDalamudPlugin
         XivChatType.CrossLinkShell5, XivChatType.CrossLinkShell6, XivChatType.CrossLinkShell7, XivChatType.CrossLinkShell8,
     ];
 
+    /// <summary>SimpleMarbles' own player import sends one entry every half second. The same pace is kept here.</summary>
+    private const int MarblesSendIntervalMs = 500;
+    /// <summary>The wait after SimpleMarbles refused an entry (no open race, or entries closed) before it is asked again.</summary>
+    private const int MarblesRetryIntervalMs = 5000;
+    /// <summary>How often the roster is looked at for late joiners once everybody is in.</summary>
+    private const int MarblesRosterIntervalMs = 1000;
+
     private readonly WindowSystem windows = new("EspiGambaHelper");
     private readonly MainWindow window;
     private readonly ScratchIpc scratch;
+    private readonly MarblesIpc? marbles;
     private readonly GameCreationQueue creations = new();
     private readonly TellQueue tells = new();
     private readonly AsyncTellDispatcher tellDispatcher;
     private readonly StatsRecorder? stats;
     private bool disposed;
     private ulong tellOwnerContentId;
+    private long nextMarblesStep;
 
     internal Configuration Configuration { get; }
     internal ActivationSession Session { get; } = new();
+    internal MarblesRound Marbles { get; } = new();
+    internal string? MarblesError { get; private set; }
     internal string[] Presets { get; private set; } = [];
     internal string[] Themes { get; private set; } = [];
     internal string? Error { get; private set; }
@@ -63,12 +75,22 @@ public sealed class Plugin : IDalamudPlugin
         ECommonsMain.Init(pluginInterface, this);
         Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Configuration.DiceMaximum = Math.Clamp(Configuration.DiceMaximum, 2, 999);
+        Configuration.MarblesPerPlayer = MarblesRound.Clamp(Configuration.MarblesPerPlayer);
+        Configuration.MarblesPerVip = MarblesRound.Clamp(Configuration.MarblesPerVip);
         tells.SetEnabled(Configuration.SendTellsAutomatically);
         SyncTellOwner();
         scratch = new ScratchIpc();
         try
         {
-            stats = new StatsRecorder(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "stats.db"), scratch, Configuration.RecordLiveStats);
+            marbles = new MarblesIpc();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Could not set up SimpleMarbles IPC; the Marbles tab cannot add players and marbles games will not be recorded.");
+        }
+        try
+        {
+            stats = new StatsRecorder(Path.Combine(PluginInterface.GetPluginConfigDirectory(), "stats.db"), scratch, Configuration.RecordLiveStats, marbles);
         }
         catch (Exception ex)
         {
@@ -116,6 +138,8 @@ public sealed class Plugin : IDalamudPlugin
         tellOwnerContentId = current;
         tells.Cancel();
         creations.CancelWaiting();
+        // A round belongs to the character that started it: another character has another party.
+        Marbles.Disable();
     }
 
     internal void RefreshChoices()
@@ -166,6 +190,71 @@ public sealed class Plugin : IDalamudPlugin
         Session.Enable(new GameSettings(Configuration.DiceMaximum, Configuration.PresetName, Configuration.ThemeName, Configuration.VipBonus));
         LastRollStatus = null;
         Log.Information($"Scratch enabled: dice maximum {Configuration.DiceMaximum}, preset '{Configuration.PresetName}', theme '{Configuration.ThemeName}', VIP bonus {Configuration.VipBonus}.");
+    }
+
+    internal void SetMarblesEnabled(bool enabled)
+    {
+        if (!enabled)
+        {
+            Marbles.Disable();
+            Log.Information("Marbles disabled.");
+            return;
+        }
+        if (marbles == null)
+        {
+            MarblesError = "Could not set up SimpleMarbles IPC. See /xllog for the error.";
+            return;
+        }
+        MarblesError = null;
+        Marbles.Enable(new MarblesSettings(MarblesRound.Clamp(Configuration.MarblesPerPlayer), MarblesRound.Clamp(Configuration.MarblesPerVip)));
+        nextMarblesStep = 0;
+        Log.Information($"Marbles enabled: {Configuration.MarblesPerPlayer} per player, {Configuration.MarblesPerVip} per VIP, dealer {(Configuration.MarblesIncludeSelf ? "included" : "left out")}.");
+    }
+
+    /// <summary>
+    /// Sends one waiting party or alliance member to SimpleMarbles, then waits: briefly after an add, longer after a
+    /// refusal, so a round enabled before the race opens simply starts once it does. Game thread only.
+    /// </summary>
+    private void StepMarbles()
+    {
+        if (!Marbles.Enabled || !PlayerState.IsLoaded) return;
+        var now = Environment.TickCount64;
+        if (now < nextMarblesStep) return;
+        try
+        {
+            var entry = Marbles.Next(MarblesRoster(), player => VipList.Contains(Configuration.Vips, player));
+            if (entry == null)
+            {
+                nextMarblesStep = now + MarblesRosterIntervalMs;
+                return;
+            }
+            var start = Stopwatch.GetTimestamp();
+            bool sent;
+            try { sent = marbles!.AddPlayer(entry.Target, entry.Marbles); }
+            finally { LogSlowCall("SimpleMarbles AddPlayerIPC", start); }
+            Marbles.Complete(entry, sent);
+            nextMarblesStep = now + (sent ? MarblesSendIntervalMs : MarblesRetryIntervalMs);
+            // A refusal is tried again every few seconds and SimpleMarbles logs its reason, so only adds are logged here.
+            if (sent) Log.Information($"Sent {entry.Target} to SimpleMarbles with {entry.Marbles} marbles.");
+        }
+        catch (Exception ex)
+        {
+            Marbles.Disable();
+            MarblesError = ex is IpcNotReadyError
+                ? "SimpleMarbles is not answering. Make sure it is enabled and up to date, then enable Marbles again."
+                : "Could not add players to SimpleMarbles. See /xllog for the error.";
+            Log.Error(ex, "Could not add a player to SimpleMarbles");
+        }
+    }
+
+    /// <summary>Party and alliance members for a marbles round. The dealer is in their own party list and only stays when asked to.</summary>
+    private List<PlayerIdentity> MarblesRoster()
+    {
+        var roster = PartyRoster.Read();
+        var self = new PlayerIdentity(PlayerState.CharacterName, PlayerState.HomeWorld.RowId, PlayerState.HomeWorld.Value.Name.ToString());
+        roster.RemoveAll(player => player.Key == self.Key);
+        if (Configuration.MarblesIncludeSelf) roster.Insert(0, self);
+        return roster;
     }
 
     private void OnChatMessage(IHandleableChatMessage message)
@@ -278,6 +367,8 @@ public sealed class Plugin : IDalamudPlugin
 
         if (PlayerState.IsLoaded && Session.Enabled && tells.Count > 0)
             tellDispatcher.RequestSend();
+
+        StepMarbles();
     }
 
     private Task<string> CreateGame(GameRequest request)
@@ -337,6 +428,7 @@ public sealed class Plugin : IDalamudPlugin
         disposed = true;
         tellDispatcher.Dispose();
         Session.Disable();
+        Marbles.Disable();
         tells.Cancel();
         ChatGui.ChatMessage -= OnChatMessage;
         Framework.Update -= OnUpdate;

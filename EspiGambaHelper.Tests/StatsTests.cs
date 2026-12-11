@@ -353,6 +353,53 @@ public sealed class StatsStoreTests
     }
 
     [Fact]
+    public void MarblesGameIsReplacedWhileLiveAndLeftAloneOnceSettled()
+    {
+        using var store = StatsStore.InMemory();
+        Assert.False(store.IsSettled(GameSource.Marbles, "game:a"));
+        Assert.Equal(AddOutcome.Added, store.Add(Game(GameSource.Marbles, "game:a", Noon, 1000, 0, live: true, host: "Raya Serahill")));
+        Assert.False(store.IsSettled(GameSource.Marbles, "game:a"));
+        // Another race: same game, more gil, more players, a later last race. A copy without a host keeps the known one.
+        Assert.Equal(AddOutcome.Linked, store.Add(Game(GameSource.Marbles, "game:a", Noon.AddHours(1), 3000, 2500, live: true) with { Player = "Alice Example, Bob Example" }));
+        var running = Assert.Single(store.Recent(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 10));
+        Assert.Equal((3000L, 2500L, true), (running.Collected, running.PaidOut, running.Live));
+        Assert.Equal(Noon.AddHours(1), running.PlayedAt);
+        Assert.Equal("Alice Example, Bob Example", running.Player);
+        Assert.Equal("Raya Serahill", running.Host);
+        var result = store.AddRange(
+        [
+            Game(GameSource.Marbles, "game:a", Noon.AddHours(2), 5000, 4500, host: "Raya Serahill@Alpha"),
+            Game(GameSource.Marbles, "game:b", Noon, 100, 0, live: true),
+            Game(GameSource.Marbles, "game:a", Noon, 5000, 0, live: true),
+        ]);
+        // The ended game is settled, so the summary that still shows nothing paid cannot reopen it.
+        Assert.Equal(new ImportResult(1, 1, 1), result);
+        Assert.True(store.IsSettled(GameSource.Marbles, "game:a"));
+        Assert.False(store.IsSettled(GameSource.Marbles, "game:b"));
+        Assert.False(store.IsSettled(GameSource.Wheel, "game:a"));
+        Assert.Equal(2, store.Count());
+        var marbles = store.Summarize(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, "Raya Serahill").For(GameSource.Marbles);
+        Assert.Equal((1, 5000L, 4500L), (marbles.Games, marbles.Collected, marbles.PaidOut));
+        var settled = store.Recent(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 10, "Raya Serahill").Single();
+        Assert.Equal(("game:a", false, "Raya Serahill@Alpha", Noon.AddHours(2)), (settled.Key, settled.Live, settled.Host, settled.PlayedAt));
+    }
+
+    [Fact]
+    public void OnlyMarblesRowsAreReplacedInPlace()
+    {
+        using var store = StatsStore.InMemory();
+        foreach (var source in GameSources.All)
+        {
+            Assert.Equal(AddOutcome.Added, store.Add(Game(source, "same", Noon, 100, 0, live: true)));
+            Assert.Equal(source.UpdatesInPlace() ? AddOutcome.Linked : AddOutcome.Duplicate, store.Add(Game(source, "same", Noon, 900, 0, live: true)));
+        }
+        var summary = store.Summarize(DateTimeOffset.MinValue, DateTimeOffset.MaxValue);
+        Assert.Equal(900, summary.For(GameSource.Marbles).Collected);
+        Assert.Equal(1200, summary.Collected);
+        Assert.Equal("Marbles", GameSource.Marbles.DisplayName());
+    }
+
+    [Fact]
     public void OlderDatabaseGetsHostColumnFilledFromPayloads()
     {
         var path = Path.Combine(Path.GetTempPath(), $"espigamba-{Guid.NewGuid():N}", "stats.db");

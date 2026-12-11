@@ -4,13 +4,13 @@ A Dalamud plugin meant to help Espi Gamba Dealers with annoying tasks
 
 ## Marbles
 
-The Marbles tab puts your party into the race that is open in SimpleMarbles. Tick **Enable** and every party or
-alliance member is added once, with the marble count set for players or the one set for VIPs (1 to 4 each, the VIP
-tab holds the list). You are left out unless **Add myself too** is ticked.
+The Marbles tab puts your party into the race that is open in SimpleMarbles. **Add current party members to marbles**
+adds everyone who is in your party or alliance at that moment, with the marble count set for players or the one set
+for VIPs (1 to 4 each, the VIP tab holds the list). You are left out unless **Add myself too** is ticked.
 
-- Players are sent one every half second. Anyone who joins the party while it is enabled is added too.
-- If SimpleMarbles has no race that takes entries, the round waits and tries again every few seconds.
-- Disable and enable again to add everybody to the next race.
+- Players are sent one every half second, so a full alliance takes about twelve seconds.
+- If SimpleMarbles has no race that takes entries, nobody is added and the tab says so. Open one and press again.
+- Every press adds the whole party, so press it once per race.
 
 ## Stats
 

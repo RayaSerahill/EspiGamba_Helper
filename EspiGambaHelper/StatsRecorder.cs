@@ -39,7 +39,8 @@ internal sealed class StatsRecorder : IDisposable
     /// <summary>Changes whenever rows were added, so the UI knows to re-query.</summary>
     internal long Version => Interlocked.Read(ref version);
 
-    public StatsRecorder(string databasePath, ScratchIpc scratch, bool liveEnabled)
+    /// <param name="marbles">The plugin's SimpleMarbles IPC, shared with the Marbles tab; null when it could not be set up.</param>
+    public StatsRecorder(string databasePath, ScratchIpc scratch, bool liveEnabled, MarblesIpc? marbles = null)
     {
         DatabasePath = databasePath;
         store = StatsStore.Open(databasePath);
@@ -47,7 +48,7 @@ internal sealed class StatsRecorder : IDisposable
         LiveEnabled = liveEnabled;
         blackjack = TryInit(() => new BlackjackIpc(), "SimpleBlackjack");
         wheel = TryInit(() => new WheelIpc(), "SimpleWheel");
-        marbles = TryInit(() => new MarblesIpc(), "SimpleMarbles");
+        this.marbles = marbles;
         if (blackjack != null) blackjack.RoundFinished += OnBlackjackRound;
         scratch.GameEnded += OnScratchGame;
         if (wheel != null) wheel.GameEnded += OnWheelGame;

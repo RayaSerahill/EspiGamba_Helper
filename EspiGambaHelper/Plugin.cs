@@ -55,10 +55,12 @@ public sealed class Plugin : IDalamudPlugin
     private bool disposed;
     private ulong tellOwnerContentId;
     private long nextMarblesStep;
+    private long nextMarblesSend;
 
     internal Configuration Configuration { get; }
     internal ActivationSession Session { get; } = new();
     internal MarblesRound Marbles { get; } = new();
+    internal MarblesBatch MarblesBatch { get; } = new();
     internal string? MarblesError { get; private set; }
     internal string[] Presets { get; private set; } = [];
     internal string[] Themes { get; private set; } = [];
@@ -140,6 +142,7 @@ public sealed class Plugin : IDalamudPlugin
         creations.CancelWaiting();
         // A round belongs to the character that started it: another character has another party.
         Marbles.Disable();
+        MarblesBatch.Stop();
     }
 
     internal void RefreshChoices()
@@ -209,6 +212,62 @@ public sealed class Plugin : IDalamudPlugin
         Marbles.Enable(new MarblesSettings(MarblesRound.Clamp(Configuration.MarblesPerPlayer), MarblesRound.Clamp(Configuration.MarblesPerVip)));
         nextMarblesStep = 0;
         Log.Information($"Marbles enabled: {Configuration.MarblesPerPlayer} per player, {Configuration.MarblesPerVip} per VIP, dealer {(Configuration.MarblesIncludeSelf ? "included" : "left out")}.");
+    }
+
+    /// <summary>Queues everybody who is in the party or alliance right now for the race that is open in SimpleMarbles.</summary>
+    internal void AddPartyToMarbles()
+    {
+        if (marbles == null)
+        {
+            MarblesError = "Could not set up SimpleMarbles IPC. See /xllog for the error.";
+            return;
+        }
+        if (!PlayerState.IsLoaded)
+        {
+            MarblesError = "Log in to a character first.";
+            return;
+        }
+        MarblesError = null;
+        try
+        {
+            var settings = new MarblesSettings(MarblesBatch.Clamp(Configuration.MarblesPerPlayer), MarblesBatch.Clamp(Configuration.MarblesPerVip));
+            if (!MarblesBatch.Start(settings, MarblesRoster(), player => VipList.Contains(Configuration.Vips, player))) return;
+            nextMarblesSend = 0;
+            Log.Information($"Adding {MarblesBatch.WaitingCount} party members to SimpleMarbles: {settings.PlayerMarbles} marbles per player, {settings.VipMarbles} per VIP, dealer {(Configuration.MarblesIncludeSelf ? "included" : "left out")}.");
+        }
+        catch (Exception ex)
+        {
+            MarblesError = "Could not read the party. See /xllog for the error.";
+            Log.Error(ex, "Could not queue the party for SimpleMarbles");
+        }
+    }
+
+    /// <summary>Sends the next queued player to SimpleMarbles, one per interval. Game thread only.</summary>
+    private void SendNextMarbles()
+    {
+        if (!MarblesBatch.Active || !PlayerState.IsLoaded) return;
+        var now = Environment.TickCount64;
+        if (now < nextMarblesSend || MarblesBatch.Next() is not { } entry) return;
+        try
+        {
+            var start = Stopwatch.GetTimestamp();
+            bool sent;
+            try { sent = marbles!.AddPlayer(entry.Target, entry.Marbles); }
+            finally { LogSlowCall("SimpleMarbles AddPlayerIPC", start); }
+            MarblesBatch.Complete(entry, sent);
+            nextMarblesSend = now + MarblesSendIntervalMs;
+            Log.Information(sent
+                ? $"Sent {entry.Target} to SimpleMarbles with {entry.Marbles} marbles."
+                : $"SimpleMarbles did not take {entry.Target}; the rest of the party was not sent. Its log says why.");
+        }
+        catch (Exception ex)
+        {
+            MarblesBatch.Stop();
+            MarblesError = ex is IpcNotReadyError
+                ? "SimpleMarbles is not answering. Make sure it is enabled and up to date, then try again."
+                : "Could not add players to SimpleMarbles. See /xllog for the error.";
+            Log.Error(ex, "Could not add a player to SimpleMarbles");
+        }
     }
 
     /// <summary>
@@ -369,6 +428,7 @@ public sealed class Plugin : IDalamudPlugin
             tellDispatcher.RequestSend();
 
         StepMarbles();
+        SendNextMarbles();
     }
 
     private Task<string> CreateGame(GameRequest request)
@@ -429,6 +489,7 @@ public sealed class Plugin : IDalamudPlugin
         tellDispatcher.Dispose();
         Session.Disable();
         Marbles.Disable();
+        MarblesBatch.Stop();
         tells.Cancel();
         ChatGui.ChatMessage -= OnChatMessage;
         Framework.Update -= OnUpdate;

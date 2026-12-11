@@ -153,9 +153,21 @@ public sealed class StatsStore : IDisposable
     private AddOutcome AddLocked(GameRecord record)
     {
         var playedAt = record.PlayedAt.ToUnixTimeMilliseconds();
-        var exists = Scalar("SELECT COUNT(*) FROM games WHERE source = $source AND key = $key",
-            ("$source", (int)record.Source), ("$key", record.Key)) is long count && count > 0;
-        if (exists) return AddOutcome.Duplicate;
+        if (Scalar("SELECT live FROM games WHERE source = $source AND key = $key",
+                ("$source", (int)record.Source), ("$key", record.Key)) is long storedLive)
+        {
+            if (storedLive == 0 || !record.Source.UpdatesInPlace()) return AddOutcome.Duplicate;
+            // The same game with newer totals. Once a row is settled, a late copy must not reopen it.
+            Execute("""
+                UPDATE games SET played_at = $playedAt, player = $player, collected = $collected, paid_out = $paidOut,
+                    details = $details, live = $live, host = CASE WHEN $host <> '' THEN $host ELSE host END
+                WHERE source = $source AND key = $key
+                """,
+                ("$playedAt", playedAt), ("$player", record.Player), ("$collected", record.Collected),
+                ("$paidOut", record.PaidOut), ("$details", record.Details), ("$live", record.Live ? 1 : 0),
+                ("$host", record.Host), ("$source", (int)record.Source), ("$key", record.Key));
+            return AddOutcome.Linked;
+        }
         if (!record.Live && record.MatchKey != null)
         {
             // The archive row of a game first seen live carries the same content under a different id:
@@ -193,7 +205,8 @@ public sealed class StatsStore : IDisposable
 
     /// <summary>
     /// Rows in the range that <paramref name="hostedBy"/> may see: blackjack always (SimpleBlackjack keeps no shared stats),
-    /// scratch and wheel only when hosted by that character ("Name" or "Name@World", case-insensitive). Null means every row.
+    /// scratch, wheel and marbles only when hosted by that character ("Name" or "Name@World", case-insensitive). Null means
+    /// every row.
     /// </summary>
     private const string RangeAndHost = """
         played_at >= $from AND played_at < $to AND ($anyHost = 1 OR source = 0 OR ($host <> '' AND
@@ -242,6 +255,28 @@ public sealed class StatsStore : IDisposable
                     reader.GetInt64(4), reader.GetInt64(5), reader.GetString(8), reader.GetInt32(6) != 0,
                     reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetString(9)));
             return records;
+        }
+    }
+
+    /// <summary>Whether the game is recorded and no longer live, so nothing about it is expected to change.</summary>
+    public bool IsSettled(GameSource source, string key)
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return Scalar("SELECT live FROM games WHERE source = $source AND key = $key",
+                ("$source", (int)source), ("$key", key)) is 0L;
+        }
+    }
+
+    /// <summary>Deletes every recorded game and returns how many there were.</summary>
+    public int Clear()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            using var command = Command("DELETE FROM games");
+            return command.ExecuteNonQuery();
         }
     }
 

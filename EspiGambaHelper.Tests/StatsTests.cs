@@ -66,9 +66,10 @@ public sealed class PayloadTests
     {
         var at = new DateTimeOffset(2026, 11, 4, 20, 0, 0, TimeSpan.Zero);
         var json = """{"player_id":4711,"player_name":"Alice Example","wins":2,"total_cards":5,"prizes_won":["1M gil","Rare Mount"]}""";
-        var game = Assert.IsType<GameRecord>(ScratchGames.ParseLive(json, at, "Raya Serahill"));
+        var game = Assert.IsType<GameRecord>(ScratchGames.ParseLive(json, at));
         Assert.Equal("live:4711", game.Key);
-        Assert.Equal("Raya Serahill", game.Host);
+        Assert.Equal("", game.Host);
+        Assert.Equal("4711", ScratchGames.PlayerId(json));
         Assert.Equal(at, game.PlayedAt);
         Assert.Equal(0, game.Collected);
         Assert.Equal(1_000_000, game.PaidOut);
@@ -92,6 +93,40 @@ public sealed class PayloadTests
     }
 
     [Fact]
+    public void ScratchPlayerListTellsWhoHostsAPlayer()
+    {
+        var players = """{"players":[{"player_id":1,"player_name":"A","dealer_name":"Other Dealer@Odin","is_mine":false},{"player_id":2,"player_name":"B","dealer_name":"Shared Account","is_mine":true},{"player_id":3,"player_name":"C"}]}""";
+        Assert.Equal("Other Dealer@Odin", ScratchGames.HostOfPlayer(players, "1", "Raya Serahill"));
+        Assert.Equal("Raya Serahill", ScratchGames.HostOfPlayer(players, "2", "Raya Serahill"));
+        Assert.Equal("Shared Account", ScratchGames.HostOfPlayer(players, "2", null));
+        Assert.Equal("", ScratchGames.HostOfPlayer(players, "3", "Raya Serahill"));
+        Assert.Null(ScratchGames.HostOfPlayer(players, "4", "Raya Serahill"));
+        Assert.Null(ScratchGames.HostOfPlayer("[]", "1", "Raya Serahill"));
+        Assert.Null(ScratchGames.HostOfPlayer("", "1", "Raya Serahill"));
+    }
+
+    [Fact]
+    public void ArchiveStandsInForAnEndedLiveScratchGame()
+    {
+        var at = new DateTimeOffset(2026, 11, 4, 18, 30, 0, TimeSpan.Zero);
+        var live = ScratchGames.ParseLive("""{"player_id":4711,"player_name":"Alice Example","wins":2,"total_cards":5,"prizes_won":["1M gil","Rare Mount"]}""", at)!;
+        var archive = """
+            [
+            {"archive_id":1,"player_name":"Alice Example","archived_at":"2026-11-04T18:00:00","dealer":"Early Bird","stats":{"total_cards":5,"wins":2,"prizes_won":["1M gil","Rare Mount"],"price_per_card":100,"purchased_cards":5}},
+            {"archive_id":2,"player_name":"Alice Example","archived_at":"2026-11-04T18:29:30","dealer":"Other Dealer","stats":{"total_cards":5,"wins":2,"prizes_won":["1M gil","Rare Mount"],"price_per_card":100000,"purchased_cards":5}},
+            {"archive_id":3,"player_name":"Alice Example","archived_at":"2026-11-04T18:30:05","dealer":"Shared","is_mine":true,"stats":{"total_cards":5,"wins":1,"prizes_won":["1M gil"]}}
+            ]
+            """;
+        var found = Assert.IsType<GameRecord>(ScratchGames.FindArchived(archive, live, at, TimeSpan.FromMinutes(10), "Raya Serahill"));
+        Assert.Equal("archive:2", found.Key);
+        Assert.Equal("Other Dealer", found.Host);
+        Assert.Equal(500000, found.Collected);
+        Assert.False(found.Live);
+        Assert.Null(ScratchGames.FindArchived(archive, live, at, TimeSpan.FromSeconds(10), "Raya Serahill"));
+        Assert.Null(ScratchGames.FindArchived("[]", live, at, TimeSpan.FromMinutes(10), "Raya Serahill"));
+    }
+
+    [Fact]
     public void ScratchArchiveHostIsTheDealerUnlessFlaggedMine()
     {
         var json = """[{"archive_id":1,"player_name":"A","archived_at":"2026-11-04T18:30:00","dealer":"Other Dealer@Odin","is_mine":false},{"archive_id":2,"player_name":"B","archived_at":"2026-11-04T18:31:00","dealer":"Shared Account","is_mine":true}]""";
@@ -111,10 +146,8 @@ public sealed class PayloadTests
         Assert.Equal(300000, game.Collected);
         Assert.Equal(1_000_000, game.PaidOut);
         Assert.Equal(WheelGames.MatchKey("Player Title", "Asuna Pahlo", 5, 100000, 2), game.MatchKey);
+        // The payload names the hosting dealer; nothing about the logged-in character is assumed.
         Assert.Equal("Asuna Pahlo", game.Host);
-        // Live games belong to whoever is logged in; the payload's host only fills in when nobody is.
-        Assert.Equal("Raya Serahill", WheelGames.ParseLive(json, at, "Raya Serahill")!.Host);
-        Assert.Equal("Asuna Pahlo", WheelGames.ParseLive(json, at, " ")!.Host);
     }
 
     [Fact]
@@ -129,6 +162,103 @@ public sealed class PayloadTests
         Assert.Equal(WheelGames.MatchKey("Player Title", "Asuna Pahlo", 5, 100000, 2), game.MatchKey);
         Assert.Equal("Asuna Pahlo", game.Host);
         Assert.Equal("Asuna Pahlo", WheelGames.HostFromDetails(game.Details));
+    }
+
+    [Fact]
+    public void MarblesArchiveKeepsOwnPlayedGamesAsLiveRows()
+    {
+        var json = """
+            [
+            {"game_id":"a46498","theme":"Espi","created_at":"2026-11-18T18:00:07.572105","final_status":"active","total_races":0,"total_players":0,"total_taken":0,"total_payouts":0,"total_venue_cut":0,"total_boost":0,"tournament":false,"tournament_format":null,"creator_name":"Raya Serahill","creator_world":"Alpha","mine":true,"track_theme_name":"Espi","ended_at":null},
+            {"game_id":"4d5861","theme":"Espi","created_at":"2026-11-18T17:38:37.837693","final_status":"completed","total_races":3,"total_players":5,"total_taken":5000,"total_payouts":0,"total_venue_cut":0,"total_boost":0,"tournament":true,"tournament_format":"points","creator_name":"Raya Serahill","creator_world":"Alpha","mine":true,"track_theme_name":"Espi","ended_at":"2026-11-18T17:45:29.395578"},
+            {"game_id":"78a48a","created_at":"2026-11-16T18:18:00.946636","final_status":"completed","total_races":1,"total_players":2,"total_taken":4000,"total_payouts":4000,"creator_name":"Other Dealer","creator_world":"Alpha","mine":false},
+            {"game_id":532827,"created_at":"2026-11-16T22:02:54","final_status":"completed","total_players":1,"total_taken":0,"total_payouts":0,"creator_name":"","mine":true},
+            {"game_id":"","created_at":"2026-11-16T22:02:54","total_players":3,"mine":true},
+            {"game_id":"nodate","total_players":3,"mine":true},
+            "junk"
+            ]
+            """;
+        var games = MarblesGames.ParseArchive(json, "Raya Serahill");
+        Assert.Equal(["game:4d5861", "game:532827"], games.Select(g => g.Key));
+        var game = games[0];
+        Assert.Equal(GameSource.Marbles, game.Source);
+        Assert.Equal("4d5861", MarblesGames.GameId(game));
+        Assert.Equal(MarblesGames.Key("4d5861"), game.Key);
+        Assert.Equal(new DateTimeOffset(2026, 11, 18, 17, 38, 37, TimeSpan.Zero).AddTicks(8376930), game.PlayedAt);
+        Assert.Equal("5 players", game.Player);
+        Assert.Equal(5000, game.Collected);
+        Assert.Equal(0, game.PaidOut);
+        // A summary only knows what was handed over so far, so its row is never final.
+        Assert.True(game.Live);
+        Assert.Null(game.MatchKey);
+        Assert.Equal("Raya Serahill@Alpha", game.Host);
+        Assert.Equal("1 player", games[1].Player);
+        Assert.Equal("Raya Serahill", games[1].Host);
+        Assert.Equal("", MarblesGames.ParseArchive(json)[1].Host);
+        Assert.Equal(2, MarblesGames.ParseArchive($$"""{"total_games":2,"games":{{json}}}""").Count);
+        Assert.Empty(MarblesGames.ParseArchive("[]"));
+        Assert.Empty(MarblesGames.ParseArchive("{}"));
+        Assert.Empty(MarblesGames.ParseArchive(""));
+    }
+
+    [Fact]
+    public void MarblesDetailCountsWhatTheGameOwesNotWhatWasHandedOver()
+    {
+        var json = """
+            {"game_id":"4d5861","theme":"Espi","created_at":"2026-11-18T17:38:37.837693","final_status":"completed","dealer_name":"Raya Serahill","dealer_homeworld":"Alpha","default_price":1000,"tournament":true,"ended_at":"2026-11-18T17:45:29.395578",
+             "totals":{"races":3,"players":3,"total_taken":5000,"total_payouts":0,"total_venue_cut":0,"total_boost":0},
+             "players":[{"name":"Raya Serahill","world":"Alpha","marbles":1,"spent":1000,"winnings":0,"wins":0,"owed":0,"paid":0},{"name":"Alice Example","world":"","marbles":3,"spent":3000,"winnings":5000,"wins":1,"owed":5000,"paid":0},{"name":"Bob Example","world":"","marbles":1,"spent":1000,"winnings":0,"wins":0,"owed":0,"paid":0}],
+             "races":[{"race_number":1,"status":"finished","pot":0,"finished_at":"2026-11-18T17:42:32.552738"},{"race_number":3,"status":"finished","pot":5000,"finished_at":"2026-11-18T17:45:29"},{"race_number":2,"status":"cancelled","finished_at":null}]}
+            """;
+        var game = Assert.IsType<GameRecord>(MarblesGames.ParseGame(json));
+        Assert.Equal(GameSource.Marbles, game.Source);
+        Assert.Equal("game:4d5861", game.Key);
+        // Dated by the last race that finished, not by when the game was opened.
+        Assert.Equal(new DateTimeOffset(2026, 11, 18, 17, 45, 29, TimeSpan.Zero), game.PlayedAt);
+        Assert.Equal("Raya Serahill, Alice Example, Bob Example", game.Player);
+        Assert.Equal(5000, game.Collected);
+        Assert.Equal(5000, game.PaidOut);
+        Assert.Equal(0, game.Profit);
+        Assert.False(game.Live);
+        Assert.Equal("Raya Serahill@Alpha", game.Host);
+        Assert.Equal("Raya Serahill@Alpha", MarblesGames.ParseGame(json, "Someone Else")!.Host);
+    }
+
+    [Fact]
+    public void MarblesDetailToleratesRunningGamesAndMissingParts()
+    {
+        var running = Assert.IsType<GameRecord>(MarblesGames.ParseGame(
+            """{"game_id":"a46498","created_at":"2026-11-18T18:00:07","final_status":"active","totals":{"players":2,"total_taken":4000,"total_payouts":5004000,"total_boost":5000000},"players":[{"name":"Alice Example","spent":4000,"winnings":5004000,"owed":5004000,"paid":5004000}]}""",
+            "Raya Serahill"));
+        Assert.True(running.Live);
+        Assert.Equal(new DateTimeOffset(2026, 11, 18, 18, 0, 7, TimeSpan.Zero), running.PlayedAt);
+        Assert.Equal(-5_000_000, running.Profit);
+        Assert.Equal("Raya Serahill", running.Host);
+        // An older server without owed still reports winnings, and without totals the players' spending is the intake.
+        var sparse = Assert.IsType<GameRecord>(MarblesGames.ParseGame(
+            """{"game_id":7,"created_at":1763488807,"final_status":"auto_closed","dealer_name":"Raya Serahill","players":[{"name":"","spent":300,"winnings":900},{"spent":"200"},"junk"]}"""));
+        Assert.Equal("game:7", sparse.Key);
+        Assert.Equal(500, sparse.Collected);
+        Assert.Equal(900, sparse.PaidOut);
+        Assert.False(sparse.Live);
+        Assert.Equal("0 players", sparse.Player);
+        Assert.Equal("Raya Serahill", sparse.Host);
+        Assert.True(MarblesGames.ParseGame("""{"game_id":"x","created_at":"2026-11-18T18:00:07"}""")!.Live);
+        Assert.Null(MarblesGames.ParseGame("{}"));
+        Assert.Null(MarblesGames.ParseGame(""));
+        Assert.Null(MarblesGames.ParseGame("[]"));
+        Assert.Null(MarblesGames.ParseGame("""{"game_id":"x"}"""));
+    }
+
+    [Fact]
+    public void MarblesRaceNamesItsGame()
+    {
+        var race = """{"game_id":"a46498","race_number":2,"track":"Random","pot":3000,"winner":{"name":"Alice Example","world":"","marble_id":1,"label":"A"},"entries":[{"name":"Alice Example","world":"","marbles":2},{"name":"Bob Example","world":"Odin","marbles":1}]}""";
+        Assert.Equal("a46498", MarblesGames.RaceGameId(race));
+        Assert.Equal("", MarblesGames.RaceGameId("""{"race_number":2}"""));
+        Assert.Equal("", MarblesGames.RaceGameId("[]"));
+        Assert.Equal("", MarblesGames.RaceGameId(""));
+        Assert.Equal("", MarblesGames.GameId(new GameRecord(GameSource.Wheel, "archive:17", DateTimeOffset.UnixEpoch, "", 0, 0, "{}", false)));
     }
 
     [Theory]
@@ -220,6 +350,53 @@ public sealed class StatsStoreTests
         Assert.Equal(1, store.Summarize(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, "Nobody Here").Games);
         Assert.Equal(5, store.Summarize(DateTimeOffset.MinValue, DateTimeOffset.MaxValue).Games);
         Assert.Equal("raya serahill@Odin", store.Recent(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 10, "raya serahill").First().Host);
+    }
+
+    [Fact]
+    public void MarblesGameIsReplacedWhileLiveAndLeftAloneOnceSettled()
+    {
+        using var store = StatsStore.InMemory();
+        Assert.False(store.IsSettled(GameSource.Marbles, "game:a"));
+        Assert.Equal(AddOutcome.Added, store.Add(Game(GameSource.Marbles, "game:a", Noon, 1000, 0, live: true, host: "Raya Serahill")));
+        Assert.False(store.IsSettled(GameSource.Marbles, "game:a"));
+        // Another race: same game, more gil, more players, a later last race. A copy without a host keeps the known one.
+        Assert.Equal(AddOutcome.Linked, store.Add(Game(GameSource.Marbles, "game:a", Noon.AddHours(1), 3000, 2500, live: true) with { Player = "Alice Example, Bob Example" }));
+        var running = Assert.Single(store.Recent(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 10));
+        Assert.Equal((3000L, 2500L, true), (running.Collected, running.PaidOut, running.Live));
+        Assert.Equal(Noon.AddHours(1), running.PlayedAt);
+        Assert.Equal("Alice Example, Bob Example", running.Player);
+        Assert.Equal("Raya Serahill", running.Host);
+        var result = store.AddRange(
+        [
+            Game(GameSource.Marbles, "game:a", Noon.AddHours(2), 5000, 4500, host: "Raya Serahill@Alpha"),
+            Game(GameSource.Marbles, "game:b", Noon, 100, 0, live: true),
+            Game(GameSource.Marbles, "game:a", Noon, 5000, 0, live: true),
+        ]);
+        // The ended game is settled, so the summary that still shows nothing paid cannot reopen it.
+        Assert.Equal(new ImportResult(1, 1, 1), result);
+        Assert.True(store.IsSettled(GameSource.Marbles, "game:a"));
+        Assert.False(store.IsSettled(GameSource.Marbles, "game:b"));
+        Assert.False(store.IsSettled(GameSource.Wheel, "game:a"));
+        Assert.Equal(2, store.Count());
+        var marbles = store.Summarize(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, "Raya Serahill").For(GameSource.Marbles);
+        Assert.Equal((1, 5000L, 4500L), (marbles.Games, marbles.Collected, marbles.PaidOut));
+        var settled = store.Recent(DateTimeOffset.MinValue, DateTimeOffset.MaxValue, 10, "Raya Serahill").Single();
+        Assert.Equal(("game:a", false, "Raya Serahill@Alpha", Noon.AddHours(2)), (settled.Key, settled.Live, settled.Host, settled.PlayedAt));
+    }
+
+    [Fact]
+    public void OnlyMarblesRowsAreReplacedInPlace()
+    {
+        using var store = StatsStore.InMemory();
+        foreach (var source in GameSources.All)
+        {
+            Assert.Equal(AddOutcome.Added, store.Add(Game(source, "same", Noon, 100, 0, live: true)));
+            Assert.Equal(source.UpdatesInPlace() ? AddOutcome.Linked : AddOutcome.Duplicate, store.Add(Game(source, "same", Noon, 900, 0, live: true)));
+        }
+        var summary = store.Summarize(DateTimeOffset.MinValue, DateTimeOffset.MaxValue);
+        Assert.Equal(900, summary.For(GameSource.Marbles).Collected);
+        Assert.Equal(1200, summary.Collected);
+        Assert.Equal("Marbles", GameSource.Marbles.DisplayName());
     }
 
     [Fact]
@@ -321,6 +498,18 @@ public sealed class StatsStoreTests
         {
             Directory.Delete(Path.GetDirectoryName(path)!, true);
         }
+    }
+
+    [Fact]
+    public void ClearDeletesEverythingAndReportsTheCount()
+    {
+        using var store = StatsStore.InMemory();
+        store.Add(Game(GameSource.Blackjack, "1", Noon, 1, 0));
+        store.Add(Game(GameSource.Wheel, "2", Noon, 1, 0));
+        Assert.Equal(2, store.Clear());
+        Assert.Equal(0, store.Count());
+        Assert.Equal(0, store.Clear());
+        Assert.Equal(AddOutcome.Added, store.Add(Game(GameSource.Blackjack, "1", Noon, 1, 0)));
     }
 
     [Fact]

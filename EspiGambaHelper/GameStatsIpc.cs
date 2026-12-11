@@ -57,3 +57,27 @@ internal sealed class WheelIpc
         catch (Dalamud.Plugin.Ipc.Exceptions.IpcNotReadyError) { return GetArchiveIPC(); }
     }
 }
+
+/// <summary>
+/// SimpleMarbles IPC. RaceEnded (no IPC suffix, unlike its siblings) fires after every race, in a tournament only after
+/// the last one, and carries no gil: the archive list and the per-game detail do. SimpleMarbles keeps one pending detail
+/// request, so two GetGameArchiveIPC calls at once make the first come back as "{}".
+/// </summary>
+internal sealed class MarblesIpc
+{
+    [EzIPC] private Func<Task<string>> GetArchiveIPC = null!;
+    [EzIPC] private Func<string, Task<string>> GetGameArchiveIPC = null!;
+
+    public event Action<string>? RaceEnded;
+
+    public MarblesIpc() => EzIPC.Init(this, "SimpleMarbles", SafeWrapper.None);
+
+    [EzIPCEvent("RaceEnded")]
+    private void OnRaceEnded(string json) => RaceEnded?.Invoke(json);
+
+    /// <summary>One summary per game the account can see, as a JSON array; "[]" when SimpleMarbles has none loaded.</summary>
+    public Task<string> GetArchiveAsync() => GetArchiveIPC();
+
+    /// <summary>Players, races and totals of one game; "{}" when the server does not answer within five seconds.</summary>
+    public Task<string> GetGameAsync(string gameId) => GetGameArchiveIPC(gameId);
+}

@@ -5,7 +5,7 @@ using EspiGambaHelper.Core;
 
 namespace EspiGambaHelper;
 
-/// <summary>Combined profit of blackjack, scratch and wheel games over a chosen timeframe, from the local stats database.</summary>
+/// <summary>Combined profit of blackjack, scratch, wheel and marbles games over a chosen timeframe, from the local stats database.</summary>
 internal sealed class StatsTab(Plugin plugin)
 {
     private static readonly Vector4 Positive = new(0.45f, 0.9f, 0.5f, 1f);
@@ -55,28 +55,50 @@ internal sealed class StatsTab(Plugin plugin)
             ImGui.PopStyleColor();
         }
         if (summary == null) return;
-        if (stats.Character is { } character)
-            ImGui.TextDisabled($"Scratch and wheel games hosted by {character}, plus every blackjack round.");
-        else
+        if (stats.Character == null)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, Warning);
-            ImGui.TextWrapped("Log in to a character to see the scratch and wheel games it hosted. Blackjack rounds are shown for everyone.");
+            ImGui.TextWrapped("Log in to a character to see the scratch, wheel and marbles games it hosted. Blackjack rounds are shown for everyone.");
             ImGui.PopStyleColor();
         }
         DrawSummary(summary);
         DrawRecent();
+        DrawDeleteAll(stats);
+    }
+
+    private static void DrawDeleteAll(StatsRecorder stats)
+    {
+        ImGui.Separator();
+        ImGui.BeginDisabled(stats.Importing);
+        if (ImGui.Button("Delete all recorded games")) ImGui.OpenPopup("DeleteAllStats");
+        ImGui.EndDisabled();
+        if (stats.LastDeleteStatus is { } status)
+        {
+            ImGui.SameLine();
+            ImGui.TextWrapped(status);
+        }
+        if (!ImGui.BeginPopup("DeleteAllStats")) return;
+        ImGui.TextUnformatted($"Delete every recorded game ({stats.TotalGames}) from the stats database?");
+        ImGui.TextDisabled("Imports can bring archived games back. Games only seen live are gone for good.");
+        ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.6f, 0.15f, 0.15f, 1f));
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.8f, 0.2f, 0.2f, 1f));
+        var confirmed = ImGui.Button("Delete everything");
+        ImGui.PopStyleColor(2);
+        ImGui.SameLine();
+        if (ImGui.Button("Cancel") || confirmed) ImGui.CloseCurrentPopup();
+        if (confirmed) stats.DeleteAll();
+        ImGui.EndPopup();
     }
 
     private void DrawRecording(StatsRecorder stats)
     {
         var live = stats.LiveEnabled;
-        if (ImGui.Checkbox("Record games live from SimpleBlackjack, SimpleScratch and SimpleWheel", ref live))
+        if (ImGui.Checkbox("Record games live from SimpleBlackjack, SimpleScratch, SimpleWheel and SimpleMarbles", ref live))
             plugin.SetLiveStats(live);
         if (stats.LastLiveStatus is { } liveStatus) ImGui.TextWrapped(liveStatus);
         ImGui.BeginDisabled(stats.Importing);
         if (ImGui.Button(stats.Importing ? "Importing..." : "Import from plugins")) stats.StartImport();
         ImGui.EndDisabled();
-        ImGui.TextWrapped("Import adds the games archived in SimpleBlackjack, SimpleScratch and SimpleWheel. Games already recorded are skipped.");
         if (stats.LastImportStatus is { } importStatus) ImGui.TextWrapped(importStatus);
     }
 
@@ -105,11 +127,6 @@ internal sealed class StatsTab(Plugin plugin)
         ImGui.TextUnformatted("to");
         ImGui.SameLine();
         if (toPicker.Draw(ref toLocal)) range.SetTo(new DateTimeOffset(DateTime.SpecifyKind(toLocal, DateTimeKind.Local)), now);
-        if (range.Preset != RangePreset.Custom)
-        {
-            ImGui.SameLine();
-            ImGui.TextDisabled("(follows the clock, edit either to fix the range)");
-        }
     }
 
     private void Refresh(StatsRecorder stats, DateTimeOffset now)
@@ -202,9 +219,7 @@ internal sealed class StatsTab(Plugin plugin)
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(game.Source.DisplayName() + (game.Live ? " (live)" : ""));
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip(game.Live && game.Source == GameSource.Scratch
-                    ? $"Hosted by {(game.Host.Length == 0 ? "?" : game.Host)}. Card sales are unknown until the SimpleScratch archive is imported."
-                    : $"Hosted by {(game.Host.Length == 0 ? "?" : game.Host)}.");
+                ImGui.SetTooltip($"Hosted by {(game.Host.Length == 0 ? "?" : game.Host)}.{LiveNote(game)}");
             ImGui.TableNextColumn();
             ImGui.TextUnformatted(game.Player);
             ImGui.TableNextColumn();
@@ -216,6 +231,13 @@ internal sealed class StatsTab(Plugin plugin)
         }
         ImGui.EndTable();
     }
+
+    private static string LiveNote(GameRecord game) => game.Live ? game.Source switch
+    {
+        GameSource.Scratch => " Card sales are unknown until the SimpleScratch archive is imported.",
+        GameSource.Marbles => " The totals can still change until the game has ended and is imported.",
+        _ => "",
+    } : "";
 
     private static void RightAligned(string text, Vector4? color = null)
     {

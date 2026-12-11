@@ -157,12 +157,49 @@ public static class BlackjackRounds
 /// finishes a game; only the archive (GetArchiveIPC) knows price_per_card and purchased_cards, and it uses its own
 /// archive_id. Live rows therefore record prizes only and get their card sales filled in when the archive is imported.
 /// The archive is shared between every dealer using a theme: is_mine and dealer ("Name@World") tell whose game it is.
-/// Live events name no dealer and are taken to be the logged-in character's own games.
+/// Live events name no dealer, so the host comes from the player list (GetPlayersIPC, whose entries carry dealer_name
+/// and is_mine) or, once the game is ended, from the archive.
 /// </summary>
 public static class ScratchGames
 {
-    /// <param name="host">The logged-in character, who is assumed to have hosted every game announced live.</param>
-    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt, string host = "")
+    /// <summary>The player_id of a GameEndedIPC payload, or "" when it has none.</summary>
+    public static string PlayerId(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return "";
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.ValueKind == JsonValueKind.Object ? document.RootElement.GetString("player_id") : "";
+    }
+
+    /// <summary>
+    /// Host of <paramref name="playerId"/> in a GetPlayersIPC list: the character itself when the entry is flagged
+    /// is_mine, otherwise its dealer_name. Null when the player is not listed.
+    /// </summary>
+    public static string? HostOfPlayer(string playersJson, string playerId, string? self)
+    {
+        if (string.IsNullOrWhiteSpace(playersJson) || playerId.Length == 0) return null;
+        using var document = JsonDocument.Parse(playersJson);
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Object && root.TryGet("players", out var wrapped)) root = wrapped;
+        if (root.ValueKind != JsonValueKind.Array) return null;
+        foreach (var player in root.EnumerateArray())
+        {
+            if (player.ValueKind != JsonValueKind.Object || player.GetString("player_id") != playerId) continue;
+            return Host(player, player.GetString("dealer_name", player.GetString("dealer")), self);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The archive row of a game announced live, for games the server has already ended: same content fingerprint and
+    /// archived within <paramref name="window"/> of <paramref name="receivedAt"/>, nearest first.
+    /// </summary>
+    public static GameRecord? FindArchived(string archiveJson, GameRecord live, DateTimeOffset receivedAt, TimeSpan window, string? self) =>
+        ParseArchive(archiveJson, self)
+            .Where(entry => entry.MatchKey == live.MatchKey && (entry.PlayedAt - receivedAt).Duration() <= window)
+            .MinBy(entry => (entry.PlayedAt - receivedAt).Duration());
+
+    /// <summary>A live game with no host yet; see <see cref="HostOfPlayer"/> and <see cref="FindArchived"/>.</summary>
+    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         using var document = JsonDocument.Parse(json);
@@ -175,7 +212,7 @@ public static class ScratchGames
         var totalCards = game.GetInt64("total_cards") ?? 0;
         var wins = game.GetInt64("wins") ?? 0;
         return new GameRecord(GameSource.Scratch, "live:" + id, receivedAt, player, 0, GilLabel.Sum(prizes),
-            game.GetRawText(), true, MatchKey(player, totalCards, wins, prizes.Count), host);
+            game.GetRawText(), true, MatchKey(player, totalCards, wins, prizes.Count));
     }
 
     /// <param name="self">The local character; archive rows flagged is_mine belong to it even when their dealer text differs.</param>
@@ -224,12 +261,11 @@ public static class ScratchGames
 /// spins_paid, spins_used, spin_cost, prizes_won} after the last spin; the archive rows use {id, host_name,
 /// player_nickname, theme, spins, spins_paid, spin_cost, preset, created_at, prizes}. Gil collected is spin_cost times
 /// the spins paid for (all spins when spins_paid is 0), matching SimpleWheel's own archive totals. host_name is the
-/// hosting dealer's character name; the archive lists every dealer who shares the theme.
+/// hosting dealer's character name in live events and archive rows alike; both list every dealer who shares the theme.
 /// </summary>
 public static class WheelGames
 {
-    /// <param name="self">The logged-in character, taken as the host of every game announced live; null keeps the payload's host_name.</param>
-    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt, string? self = null)
+    public static GameRecord? ParseLive(string json, DateTimeOffset receivedAt)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         using var document = JsonDocument.Parse(json);
@@ -244,7 +280,7 @@ public static class WheelGames
         var prizes = game.GetLabels("prizes_won");
         return new GameRecord(GameSource.Wheel, "live:" + id, receivedAt, player,
             Collected(spinCost, game.GetInt64("spins_paid") ?? 0, maxSpins), GilLabel.Sum(prizes),
-            game.GetRawText(), true, MatchKey(player, host, maxSpins, spinCost, prizes.Count), string.IsNullOrWhiteSpace(self) ? host : self);
+            game.GetRawText(), true, MatchKey(player, host, maxSpins, spinCost, prizes.Count), host);
     }
 
     public static List<GameRecord> ParseArchive(string json)
@@ -284,4 +320,108 @@ public static class WheelGames
 
     public static string MatchKey(string player, string host, long maxSpins, long spinCost, int prizeCount) =>
         $"{player.Trim().ToLowerInvariant()}|{host.Trim().ToLowerInvariant()}|{maxSpins}|{spinCost}|{prizeCount}";
+}
+
+/// <summary>
+/// SimpleMarbles games. A game is a session of races or one tournament and is recorded as a single row. RaceEnded only
+/// says {game_id, race_number, track, pot, winner, entries}, so the gil comes from the archive: GetArchiveIPC lists one
+/// summary per game {game_id, created_at, final_status, total_players, total_taken, total_payouts, creator_name,
+/// creator_world, mine} and GetGameArchiveIPC(game_id) returns its detail {game_id, created_at, final_status,
+/// dealer_name, dealer_homeworld, totals{players, total_taken, total_payouts}, players[{name, spent, winnings, owed,
+/// paid}], races[{finished_at}]}. total_payouts only counts gil already handed over, so a prize that is still owed
+/// would look like profit. The detail's owed (winnings and refunds) is what the game costs the dealer, which is why a
+/// row stays live until the detail of the ended game has settled it.
+/// </summary>
+public static class MarblesGames
+{
+    private const string KeyPrefix = "game:";
+
+    public static string Key(string gameId) => KeyPrefix + gameId;
+
+    /// <summary>The game_id a marbles row is stored under.</summary>
+    public static string GameId(GameRecord game) =>
+        game.Key.StartsWith(KeyPrefix, StringComparison.Ordinal) ? game.Key[KeyPrefix.Length..] : "";
+
+    /// <summary>The game_id of a RaceEnded payload, or "" when it has none.</summary>
+    public static string RaceGameId(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return "";
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.ValueKind == JsonValueKind.Object ? document.RootElement.GetString("game_id") : "";
+    }
+
+    /// <summary>
+    /// The games of a GetArchiveIPC list that this account's characters made (mine), without the lobbies nobody joined.
+    /// The list shows every dealer's games. All rows are live: a summary cannot tell a prize that is owed from profit.
+    /// </summary>
+    /// <param name="self">The local character, host of a game flagged mine that names no creator.</param>
+    public static List<GameRecord> ParseArchive(string json, string? self = null)
+    {
+        var records = new List<GameRecord>();
+        if (string.IsNullOrWhiteSpace(json)) return records;
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Object && root.TryGet("games", out var wrapped)) root = wrapped;
+        if (root.ValueKind != JsonValueKind.Array) return records;
+        foreach (var entry in root.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object) continue;
+            if (!entry.TryGet("mine", out var mine) || mine.ValueKind != JsonValueKind.True) continue;
+            var id = entry.GetString("game_id");
+            if (id.Length == 0 || entry.GetTimestamp("created_at") is not { } playedAt) continue;
+            var players = entry.GetInt64("total_players") ?? 0;
+            var collected = Gil(entry, "total_taken");
+            var paidOut = Gil(entry, "total_payouts");
+            if (players <= 0 && collected == 0 && paidOut == 0) continue;
+            records.Add(new GameRecord(GameSource.Marbles, Key(id), playedAt, PlayerCount(players), collected, paidOut,
+                entry.GetRawText(), true, null, Host(entry.GetString("creator_name"), entry.GetString("creator_world"), self ?? "")));
+        }
+        return records;
+    }
+
+    /// <summary>
+    /// One game from its GetGameArchiveIPC detail, null for "{}" (SimpleMarbles' answer when it has nothing). Gil paid
+    /// out is the most of what the players are owed, what they won and what was handed over, which all agree once
+    /// everybody is paid. The row is live until the game has ended and is dated by its last finished race, so a long
+    /// evening stays inside a rolling timeframe while it is being played.
+    /// </summary>
+    /// <param name="host">Used when the detail names no dealer.</param>
+    public static GameRecord? ParseGame(string json, string host = "")
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        using var document = JsonDocument.Parse(json);
+        var game = document.RootElement;
+        if (game.ValueKind != JsonValueKind.Object) return null;
+        var id = game.GetString("game_id");
+        if (id.Length == 0 || game.GetTimestamp("created_at") is not { } playedAt) return null;
+        if (game.TryGet("races", out var races) && races.ValueKind == JsonValueKind.Array)
+            foreach (var race in races.EnumerateArray())
+                if (race.GetTimestamp("finished_at") is { } finishedAt && finishedAt > playedAt) playedAt = finishedAt;
+        var names = new List<string>();
+        long spent = 0, winnings = 0, owed = 0;
+        if (game.TryGet("players", out var players) && players.ValueKind == JsonValueKind.Array)
+            foreach (var player in players.EnumerateArray())
+            {
+                var name = player.GetString("name").Trim();
+                if (name.Length > 0) names.Add(name);
+                spent += Gil(player, "spent");
+                winnings += Gil(player, "winnings");
+                owed += Gil(player, "owed");
+            }
+        var totals = game.TryGet("totals", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : game;
+        var status = game.GetString("final_status");
+        return new GameRecord(GameSource.Marbles, Key(id), playedAt,
+            names.Count > 0 ? string.Join(", ", names) : PlayerCount(totals.GetInt64("players") ?? 0),
+            totals.GetInt64("total_taken") is { } taken ? Math.Max(0, taken) : spent,
+            Math.Max(owed, Math.Max(winnings, Gil(totals, "total_payouts"))),
+            game.GetRawText(), status.Length == 0 || status.Equals("active", StringComparison.OrdinalIgnoreCase), null,
+            Host(game.GetString("dealer_name"), game.GetString("dealer_homeworld"), host));
+    }
+
+    private static long Gil(JsonElement element, string name) => Math.Max(0, element.GetInt64(name) ?? 0);
+
+    private static string PlayerCount(long players) => players == 1 ? "1 player" : $"{players} players";
+
+    private static string Host(string name, string world, string fallback) =>
+        string.IsNullOrWhiteSpace(name) ? fallback : string.IsNullOrWhiteSpace(world) ? name.Trim() : $"{name.Trim()}@{world.Trim()}";
 }
